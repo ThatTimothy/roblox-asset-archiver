@@ -708,7 +708,6 @@ async fn download_all_assets(
             }
         }
 
-        trace!("{min} {max} {id}");
         num_selected += max - min + 1;
     }
     trace!("To download: {:?}", to_download);
