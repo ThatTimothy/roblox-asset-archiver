@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     fmt::Display,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -8,7 +9,10 @@ use log::{trace, warn};
 use reqwest::{IntoUrl, Method, Request, Response, StatusCode, Url, header::HeaderMap};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use strum::{EnumIter, EnumString};
-use tokio::{sync::Mutex, time::sleep};
+use tokio::{
+    sync::{Mutex, OwnedMutexGuard},
+    time::sleep,
+};
 
 const API_BASE: &'static str = "https://apis.roblox.com";
 const ITEMCONFIGURATION_BASE: &'static str = "https://itemconfiguration.roblox.com";
@@ -80,9 +84,12 @@ pub enum RequestError {
 }
 pub type Result<T> = std::result::Result<T, RequestError>;
 
+#[derive(Debug)]
 struct RatelimitBucket {
     pub remaining: u64,
+    pub sent: u64,
     pub reset: Instant,
+    pub updated: Instant,
 }
 
 #[derive(Serialize, Debug)]
@@ -444,7 +451,7 @@ pub struct AssetsPageResponse {
 pub struct Client {
     http: reqwest::Client,
     api_key: String,
-    ratelimits: Mutex<HashMap<String, RatelimitBucket>>,
+    ratelimits: Mutex<HashMap<String, Arc<Mutex<RatelimitBucket>>>>,
 }
 
 impl Client {
@@ -462,6 +469,24 @@ impl Client {
             http,
             api_key,
         }
+    }
+
+    /// Acquires exclusive access of the bucket for a key
+    ///
+    /// We use `Arc<Mutex<RatelimitBucket>>` so multiple refs can exist to the mutex of the bucket.
+    /// This way each bucket is independent, but we of course still need a Mutex over all the ratelimits
+    /// to ensure insertion of new buckets is safe.
+    async fn ratelimit_bucket(&self, key: String) -> OwnedMutexGuard<RatelimitBucket> {
+        let mut ratelimits = self.ratelimits.lock().await;
+        let bucket = ratelimits
+            .entry(key)
+            .or_insert(Arc::new(Mutex::new(RatelimitBucket {
+                remaining: 0,
+                sent: 0,
+                reset: Instant::now(),
+                updated: Instant::now(),
+            })));
+        bucket.clone().lock_owned().await
     }
 
     /// Sends a request, parses error out and returns raw response in success case
@@ -491,45 +516,29 @@ impl Client {
 
         // Keep retrying on ratelimits
         loop {
-            // Before requesting, check for existing ratelimit
-            let retry_after: Option<Duration> = {
-                let mut ratelimits = self.ratelimits.lock().await;
-                let bucket = ratelimits
-                    .entry(ratelimit_key.clone())
-                    .or_insert(RatelimitBucket {
-                        remaining: 1,
-                        reset: Instant::now(),
-                    });
-                let now = Instant::now();
-                // If no requests remaining and before reset, need to wait until reset
-                if bucket.remaining <= 0 && bucket.reset > now {
-                    Some(bucket.reset - now)
-                } else {
-                    None
-                }
-            };
-
-            // If need to retry after, wait then reset remaining to 1 (we will get the right value from header)
-            if let Some(retry_after) = retry_after {
-                if retry_after.as_secs() > 1 {
-                    warn!(
-                        "Out of requests on {redacted_url}, retrying in {:.2}s to avoid ratelimit",
-                        retry_after.as_secs_f64()
-                    );
-                }
-                sleep(retry_after).await;
-
-                let mut ratelimits = self.ratelimits.lock().await;
-                ratelimits.get_mut(&ratelimit_key).unwrap().remaining = 1;
-                trace!("Finished waiting, retrying {ratelimit_key} with remaining=1");
-            }
-
             {
-                let mut ratelimits = self.ratelimits.lock().await;
-                let bucket = ratelimits.get_mut(&ratelimit_key).unwrap();
-                if bucket.remaining > 0 {
-                    bucket.remaining -= 1;
+                // Before requesting, check for existing ratelimit
+                let mut bucket = self.ratelimit_bucket(ratelimit_key.clone()).await;
+                let now = Instant::now();
+                // If not enough remaining to sent another AND not reset, need to wait until reset
+                if bucket.sent >= bucket.remaining && bucket.reset > now {
+                    let retry_after = bucket.reset - now;
+                    if retry_after.as_secs() > 1 {
+                        warn!(
+                            "Out of requests on {redacted_url} ({ratelimit_key}), retrying in {:.2}s to avoid ratelimit",
+                            retry_after.as_secs_f64()
+                        );
+                    }
+                    drop(bucket);
+
+                    // Sleep and retry
+                    sleep(retry_after).await;
+                    trace!("Finished waiting, retrying {redacted_url} ({ratelimit_key})");
+
+                    continue;
                 }
+
+                bucket.sent += 1;
             }
 
             trace!("Requesting {method} {redacted_url}");
@@ -548,6 +557,7 @@ impl Client {
             trace!("{status} on {method} {redacted_url}");
 
             // Ratelimits automatically retried based on headers
+            let received = Instant::now();
             let headers = response.headers();
             let remaining_header: Option<u64> = headers
                 .get("x-ratelimit-remaining")
@@ -563,37 +573,39 @@ impl Client {
                 })
                 .and_then(|value| value.parse().ok());
 
-            if let Some(remaining) = remaining_header
-                && let Some(reset) = reset_header
             {
-                let mut ratelimits = self.ratelimits.lock().await;
-                let bucket = ratelimits.get_mut(&ratelimit_key).unwrap();
-                // If a true reset, remaining will go from 0 back up
-                if bucket.remaining == 0 && remaining > 0 {
-                    trace!(
-                        "Detected bucket reset, updating {ratelimit_key} remaining to {remaining}"
-                    );
-                    bucket.remaining = remaining;
-                }
+                let mut bucket = self.ratelimit_bucket(ratelimit_key.clone()).await;
 
-                // Always update reset
-                bucket.reset = Instant::now() + Duration::from_secs(reset);
-            }
-
-            // If we hit this status, we messed up tracking - sleep and retry
-            if status == StatusCode::TOO_MANY_REQUESTS {
+                // Update remaining & reset if after reset time
+                if received > bucket.updated
+                    && let Some(remaining) = remaining_header
+                    && let Some(reset) = reset_header
+                    && received >= bucket.reset
                 {
-                    let mut ratelimits = self.ratelimits.lock().await;
-                    ratelimits.get_mut(&ratelimit_key).unwrap().remaining = 0;
+                    trace!(
+                        "Detected bucket reset, updating {redacted_url} ({ratelimit_key}) remaining to {remaining}"
+                    );
+
+                    // Reset sent back the amount that was used
+                    bucket.sent -= bucket.remaining.min(bucket.sent);
+
+                    // Remaining is +1 because the initial request is not counted in this
+                    bucket.remaining = remaining + 1;
+                    bucket.reset = received + Duration::from_secs(reset);
+
+                    bucket.updated = received;
                 }
-                let retry_after = reset_header.unwrap_or(5);
-                warn!(
-                    "Ratelimited on {redacted_url}, retrying in {:.2}s",
-                    retry_after
-                );
-                sleep(Duration::from_secs(retry_after)).await;
-                trace!("Finished waiting, retrying {ratelimit_key}");
-                continue;
+
+                // If we hit this status, we messed up tracking - sleep and retry
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    bucket.remaining = bucket.remaining.max(bucket.sent);
+                    let retry_after = reset_header.unwrap_or(5);
+                    bucket.reset = received + Duration::from_secs(retry_after);
+                    warn!(
+                        "Ratelimited on {redacted_url} ({ratelimit_key}), retrying in {retry_after}s",
+                    );
+                    continue;
+                }
             }
 
             if !status.is_success() {
