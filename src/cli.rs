@@ -178,11 +178,11 @@ pub(crate) async fn run() -> Result<(), Error> {
         .build();
     let progress = Progress::new(logger);
 
-    let client = Client::new(args.api_key);
-    let introspect = validate_key(&client).await?;
-
     match args.command {
         Command::Download(command) => {
+            let client = Client::new(args.api_key);
+            let introspect = validate_key(&client).await?;
+
             let existing_conflicting_state_error = |output: &Path| -> Result<()> {
                 bail!(
                     "Existing state file found in `{}` - did you mean to do `{} download resume` OR set `--output`?",
