@@ -90,6 +90,7 @@ struct RatelimitBucket {
     pub sent: u64,
     pub reset: Instant,
     pub updated: Instant,
+    pub called_on_ratelimit: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -452,6 +453,7 @@ pub struct Client {
     http: reqwest::Client,
     api_key: String,
     ratelimits: Mutex<HashMap<String, Arc<Mutex<RatelimitBucket>>>>,
+    on_ratelimit: Option<Box<dyn Fn(String, Duration) + 'static + Send + Sync>>,
 }
 
 impl Client {
@@ -468,7 +470,13 @@ impl Client {
             ratelimits: Mutex::new(HashMap::new()),
             http,
             api_key,
+            on_ratelimit: None,
         }
+    }
+
+    /// Sets the on ratelimit callback which is passed the ratelimit key and duration of ratelimit
+    pub fn on_ratelimit<F: Fn(String, Duration) + 'static + Send + Sync>(&mut self, callback: F) {
+        self.on_ratelimit = Some(Box::new(callback));
     }
 
     /// Acquires exclusive access of the bucket for a key
@@ -485,6 +493,7 @@ impl Client {
                 sent: 0,
                 reset: Instant::now(),
                 updated: Instant::now(),
+                called_on_ratelimit: false,
             })));
         bucket.clone().lock_owned().await
     }
@@ -524,7 +533,13 @@ impl Client {
                 if bucket.sent >= bucket.remaining && bucket.reset > now {
                     let retry_after = bucket.reset - now;
                     if retry_after.as_secs() > 1 {
-                        warn!(
+                        if let Some(callback) = &self.on_ratelimit
+                            && !bucket.called_on_ratelimit
+                        {
+                            bucket.called_on_ratelimit = true;
+                            callback(ratelimit_key.clone(), retry_after);
+                        }
+                        trace!(
                             "Out of requests on {redacted_url} ({ratelimit_key}), retrying in {:.2}s to avoid ratelimit",
                             retry_after.as_secs_f64()
                         );
@@ -594,6 +609,7 @@ impl Client {
                     bucket.reset = received + Duration::from_secs(reset);
 
                     bucket.updated = received;
+                    bucket.called_on_ratelimit = false;
                 }
 
                 // If we hit this status, we messed up tracking - sleep and retry

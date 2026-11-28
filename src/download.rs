@@ -25,7 +25,7 @@ use crate::{
     state::{Downloaded, Source, State, StateAsset, Version},
 };
 
-const BAR_TICK_RATE: Duration = Duration::from_millis(50);
+pub const BAR_TICK_RATE: Duration = Duration::from_millis(50);
 const TEMP_FILE_EXTENSION: &str = "temp";
 
 /// Util to run `tasks` on `concurrent` workers that call `worker` with `progress, client, bar, task`.
@@ -784,7 +784,7 @@ async fn download_all_assets(
 }
 
 pub async fn download(
-    progress: Progress,
+    progress: Arc<Progress>,
     client: Client,
     mut state: State,
     options: DownloadOptions,
@@ -795,7 +795,6 @@ pub async fn download(
         todo!()
     }
 
-    let progress = Arc::new(progress);
     let client = Arc::new(client);
 
     // Output resuming or preparing based on existing asset information

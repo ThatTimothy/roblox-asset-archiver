@@ -1,15 +1,19 @@
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
 };
 
 use anyhow::{Context, Error, Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use indicatif::ProgressBar;
 use log::{LevelFilter, debug};
+use tokio::time::interval;
 
 use crate::{
     api::{Client, IntrospectResponse},
-    download::download,
+    download::{BAR_TICK_RATE, download},
     progress::Progress,
     state::{Source, State},
 };
@@ -131,6 +135,36 @@ async fn validate_key(client: &Client) -> Result<IntrospectResponse> {
     Ok(introspect)
 }
 
+fn setup_ratelimit_handling(client: &mut Client, progress: Arc<Progress>) {
+    client.on_ratelimit(move |ratelimit_key, length| {
+        let progress = progress.clone();
+        tokio::spawn(async move {
+            let start = Instant::now();
+            let bar = progress.insert(
+                0,
+                ProgressBar::new(length.as_millis() as u64)
+                    .with_style(Progress::bar_ratelimit_style()),
+            );
+            bar.set_message(format!("Ratelimited on {ratelimit_key}"));
+            bar.set_length(length.as_millis() as u64);
+            bar.enable_steady_tick(BAR_TICK_RATE);
+            let mut interval = interval(BAR_TICK_RATE);
+            loop {
+                interval.tick().await;
+                let elapsed = Instant::now() - start;
+                bar.set_position(elapsed.as_millis() as u64);
+                if elapsed >= length {
+                    break;
+                }
+            }
+
+            bar.finish_and_clear();
+        });
+
+        ()
+    });
+}
+
 fn scan_for_existing() -> Result<PathBuf> {
     // Scan cwd
     let mut possible = Vec::new();
@@ -176,12 +210,13 @@ pub(crate) async fn run() -> Result<(), Error> {
         .format_timestamp_millis()
         .parse_default_env()
         .build();
-    let progress = Progress::new(logger);
+    let progress = Arc::new(Progress::new(logger));
 
     match args.command {
         Command::Download(command) => {
-            let client = Client::new(args.api_key);
+            let mut client = Client::new(args.api_key);
             let introspect = validate_key(&client).await?;
+            setup_ratelimit_handling(&mut client, progress.clone());
 
             let existing_conflicting_state_error = |output: &Path| -> Result<()> {
                 bail!(

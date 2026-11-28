@@ -1,4 +1,4 @@
-use std::{fmt::Write, ops::Deref};
+use std::{fmt::Write, ops::Deref, time::Duration};
 
 use console::style;
 use env_logger::Logger;
@@ -96,6 +96,26 @@ impl Progress {
             )
         }
         style
+    }
+
+    /// The bar ratelimited style (bar unit is ms)
+    pub fn bar_ratelimit_style() -> ProgressStyle {
+        ProgressStyle::with_template(
+            "[{elapsed_precise}] [{bar:30.red}] {remaining} remaining | {msg}",
+        )
+        .unwrap()
+        .with_key(
+            "remaining",
+            move |state: &ProgressState, w: &mut dyn Write| {
+                write!(
+                    w,
+                    "{:.1}s",
+                    Duration::from_millis(state.len().unwrap().saturating_sub(state.pos()))
+                        .as_secs_f64()
+                )
+                .unwrap();
+            },
+        )
     }
 }
 
