@@ -564,7 +564,7 @@ async fn download_asset_version(
     // Make request, raw_get so content can be streamed to file
     debug!("Got delivery URL for {id} version {version}, making request");
     let mut response = client
-        .raw_get("asset_download".to_owned(), delivery_response.location)
+        .raw_get("asset_download", delivery_response.location)
         .await?;
 
     // Use progress bar if length defined, otherwise a spinner

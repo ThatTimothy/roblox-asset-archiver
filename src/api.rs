@@ -484,10 +484,10 @@ impl Client {
     /// We use `Arc<Mutex<RatelimitBucket>>` so multiple refs can exist to the mutex of the bucket.
     /// This way each bucket is independent, but we of course still need a Mutex over all the ratelimits
     /// to ensure insertion of new buckets is safe.
-    async fn ratelimit_bucket(&self, key: String) -> OwnedMutexGuard<RatelimitBucket> {
+    async fn ratelimit_bucket(&self, key: &str) -> OwnedMutexGuard<RatelimitBucket> {
         let mut ratelimits = self.ratelimits.lock().await;
         let bucket = ratelimits
-            .entry(key)
+            .entry(key.to_owned())
             .or_insert(Arc::new(Mutex::new(RatelimitBucket {
                 remaining: 0,
                 sent: 0,
@@ -502,7 +502,7 @@ impl Client {
     ///
     /// Errors docs: https://create.roblox.com/docs/cloud/reference/errors
     /// Rate limit docs: https://create.roblox.com/docs/cloud/reference/rate-limits
-    async fn send_request(&self, ratelimit_key: String, mut request: Request) -> Result<Response> {
+    async fn send_request(&self, ratelimit_key: &str, mut request: Request) -> Result<Response> {
         let method = request.method().clone();
         let url = request.url().to_string();
         // By default, query params are stripped (this is mainly for non-api URLs that expose secrets in query)
@@ -527,7 +527,7 @@ impl Client {
         loop {
             {
                 // Before requesting, check for existing ratelimit
-                let mut bucket = self.ratelimit_bucket(ratelimit_key.clone()).await;
+                let mut bucket = self.ratelimit_bucket(ratelimit_key).await;
                 let now = Instant::now();
                 // If not enough remaining to sent another AND not reset, need to wait until reset
                 if bucket.sent >= bucket.remaining && bucket.reset > now {
@@ -537,7 +537,7 @@ impl Client {
                             && !bucket.called_on_ratelimit
                         {
                             bucket.called_on_ratelimit = true;
-                            callback(ratelimit_key.clone(), retry_after);
+                            callback(ratelimit_key.to_owned(), retry_after);
                         }
                         trace!(
                             "Out of requests on {redacted_url} ({ratelimit_key}), retrying in {:.2}s to avoid ratelimit",
@@ -589,7 +589,7 @@ impl Client {
                 .and_then(|value| value.parse().ok());
 
             {
-                let mut bucket = self.ratelimit_bucket(ratelimit_key.clone()).await;
+                let mut bucket = self.ratelimit_bucket(ratelimit_key).await;
 
                 // Update remaining & reset if after reset time
                 if received > bucket.updated
@@ -648,7 +648,7 @@ impl Client {
     /// Sends a request and handles deserialization
     async fn send_request_and_deserialize<Res: DeserializeOwned>(
         &self,
-        ratelimit_key: String,
+        ratelimit_key: &str,
         request: Request,
     ) -> Result<Res> {
         let method = request.method().clone();
@@ -675,7 +675,7 @@ impl Client {
     /// Gets a specific Url and attempts to deserialize response
     pub async fn get<U: IntoUrl, Res: DeserializeOwned>(
         &self,
-        ratelimit_key: String,
+        ratelimit_key: &str,
         url: U,
     ) -> Result<Res> {
         self.send_request_and_deserialize(
@@ -688,7 +688,7 @@ impl Client {
     /// Gets a specific Url, serializing body, and attempts to deserialize response
     pub async fn post<U: IntoUrl, Req: Serialize, Res: DeserializeOwned>(
         &self,
-        ratelimit_key: String,
+        ratelimit_key: &str,
         url: U,
         body: Req,
     ) -> Result<Res> {
@@ -704,7 +704,7 @@ impl Client {
     }
 
     // Gets a specific Url, handling errors, returning the raw response if successful
-    pub async fn raw_get<U: IntoUrl>(&self, ratelimit_key: String, url: U) -> Result<Response> {
+    pub async fn raw_get<U: IntoUrl>(&self, ratelimit_key: &str, url: U) -> Result<Response> {
         self.send_request(
             ratelimit_key,
             self.http.get(url).build().expect("Failed to build request"),
@@ -717,7 +717,7 @@ impl Client {
     /// Docs: https://create.roblox.com/docs/cloud/auth/api-keys#introspect-api-keys
     pub async fn introspect(&self) -> Result<IntrospectResponse> {
         self.post(
-            "introspect".to_owned(),
+            "introspect",
             format!("{API_BASE}/api-keys/v1/introspect"),
             IntrospectRequest {
                 api_key: self.api_key.clone(),
@@ -736,7 +736,7 @@ impl Client {
         place_id: u64,
     ) -> Result<UniverseContainingPlaceResponse> {
         self.get(
-            "universe_containing_place".to_owned(),
+            "universe_containing_place",
             format!("{API_BASE}/universes/v1/places/{place_id}/universe"),
         )
         .await
@@ -749,7 +749,7 @@ impl Client {
     /// Docs: https://create.roblox.com/docs/en-us/cloud/reference/features/universes#Cloud_GetUniverse
     pub async fn universe(&self, universe_id: u64) -> Result<Universe> {
         self.get(
-            "universe".to_owned(),
+            "universe",
             format!("{API_BASE}/cloud/v2/universes/{universe_id}"),
         )
         .await
@@ -772,7 +772,7 @@ impl Client {
                 "description,isPublished,icon,previews,socialLink",
             );
         }
-        self.get("place".to_owned(), url).await
+        self.get("place", url).await
     }
 
     /// Gets a page of versions of an place, with notes and contributor information
@@ -796,7 +796,7 @@ impl Client {
                 query.append_pair("cursor", &next_cursor);
             }
         }
-        self.get("place_versions_page".to_owned(), url).await
+        self.get("place_versions_page", url).await
     }
 
     /// Gets details for a asset
@@ -805,11 +805,8 @@ impl Client {
     ///
     /// Docs: https://create.roblox.com/docs/en-us/cloud/reference/features/assets#Assets_GetAsset
     pub async fn asset(&self, asset_id: u64) -> Result<Asset> {
-        self.get(
-            "asset".to_owned(),
-            format!("{API_BASE}/assets/v1/assets/{asset_id}"),
-        )
-        .await
+        self.get("asset", format!("{API_BASE}/assets/v1/assets/{asset_id}"))
+            .await
     }
 
     /// Gets an asset delivery URL of an asset
@@ -823,7 +820,7 @@ impl Client {
         version: u64,
     ) -> Result<AssetDeliveryResponse> {
         self.get(
-            "asset_version_delivery".to_owned(),
+            "asset_version_delivery",
             format!("{API_BASE}/asset-delivery-api/v1/assetId/{asset_id}/version/{version}"),
         )
         .await
@@ -848,7 +845,7 @@ impl Client {
                 query.append_pair("pageToken", &next_page_token);
             }
         }
-        self.get("asset_versions_page".to_owned(), url).await
+        self.get("asset_versions_page", url).await
     }
 
     /// Gets a page of assets of a certain type for a user or group
@@ -871,6 +868,6 @@ impl Client {
                 query.append_pair("cursor", &cursor);
             }
         }
-        self.get("get_assets_page".to_owned(), url).await
+        self.get("get_assets_page", url).await
     }
 }
