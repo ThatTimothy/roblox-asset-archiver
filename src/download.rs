@@ -435,7 +435,12 @@ async fn get_all_versions(
     let to_fetch = state
         .assets
         .iter()
-        .filter_map(|(id, asset)| asset.versions.is_none().then_some(*id))
+        .filter_map(|(id, state_asset)| {
+            (state_asset.versions.is_none()
+                // Only download missing versions IF more than one version OR a place (versions have additional info in these cases)
+                && (state_asset.asset.revision_id() > 1 || state_asset.asset.asset_type == AssetType::Place))
+            .then_some(*id)
+        })
         .collect::<Vec<_>>();
     trace!("Asset versions info to fetch: {to_fetch:?}");
 
@@ -655,8 +660,10 @@ async fn download_all_assets(
     let mut to_download = Vec::new();
     let mut num_selected = 0;
     for (id, state_asset) in &mut state.assets {
-        let state_versions = state_asset.versions.as_ref().unwrap();
-        let num_versions = state_versions.len();
+        let num_versions = match &state_asset.versions {
+            Some(state_versions) => state_versions.len(),
+            None => state_asset.asset.revision_id() as usize,
+        };
 
         // An unpublished place has no versions
         if num_versions == 0 {
