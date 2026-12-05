@@ -9,13 +9,16 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Asset, AssetVersion, Place, PlaceVersion, Universe};
+use crate::api::{Asset, AssetType, AssetVersion, Place, PlaceVersion, Universe};
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum Source {
     Ids,
-    User(u64),
+    User {
+        user_id: u64,
+        asset_types: Option<Vec<AssetType>>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]

@@ -6,13 +6,17 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, bail};
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{
+    ArgAction, Args, Parser, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use indicatif::ProgressBar;
 use log::{LevelFilter, debug};
+use strum::IntoEnumIterator;
 use tokio::time::interval;
 
 use crate::{
-    api::{Client, IntrospectResponse},
+    api::{AssetType, Client, IntrospectResponse},
     download::{BAR_TICK_RATE, download},
     progress::Progress,
     state::{Source, State},
@@ -88,6 +92,17 @@ enum DownloadCommand {
         #[arg(short, long, default_value = "output")]
         output: PathBuf,
 
+        /// The specific type(s) to download (if not passed, downloads all types)
+        #[arg(
+            short = 't',
+            long = "type",
+            alias = "types",
+            value_delimiter = ',',
+            value_parser = asset_type_value_parser(),
+            ignore_case = true
+        )]
+        asset_types: Option<Vec<AssetType>>,
+
         /// Also download asset's references (Images, Meshes, MeshParts, Audios, Videos, Animations within it)
         #[arg(short, long)]
         references: bool,
@@ -105,6 +120,19 @@ enum DownloadCommand {
         #[command(flatten)]
         options: DownloadOptions,
     },
+}
+
+fn asset_type_value_parser() -> impl TypedValueParser {
+    PossibleValuesParser::new(
+        AssetType::iter()
+            .filter(|asset_type| asset_type != &AssetType::Other(String::new()))
+            .map(|asset_type| asset_type.to_string()),
+    )
+    .map(|v| {
+        AssetType::iter()
+            .find(|asset_type| asset_type.to_string().to_lowercase() == v.to_lowercase())
+            .unwrap()
+    })
 }
 
 async fn validate_key(client: &Client) -> Result<IntrospectResponse> {
@@ -287,13 +315,18 @@ pub(crate) async fn run() -> Result<(), Error> {
                 }
                 DownloadCommand::User {
                     output,
+                    asset_types,
                     references,
                     options,
                 } => {
+                    let source = Source::User {
+                        user_id: introspect.authorized_user_id,
+                        asset_types,
+                    };
                     let existing_state = State::load(&output)?;
                     if let Some(existing_state) = existing_state {
                         // Resume if existing state matches the command run, otherwise it conflicts
-                        if existing_state.source == Source::User(introspect.authorized_user_id)
+                        if existing_state.source == source
                             && existing_state.references == references
                         {
                             return download(progress, client, existing_state, options).await;
@@ -306,12 +339,7 @@ pub(crate) async fn run() -> Result<(), Error> {
                     download(
                         progress,
                         client,
-                        State::new(
-                            Source::User(introspect.authorized_user_id),
-                            Vec::new(),
-                            references,
-                            output,
-                        ),
+                        State::new(source, Vec::new(), references, output),
                         options,
                     )
                     .await

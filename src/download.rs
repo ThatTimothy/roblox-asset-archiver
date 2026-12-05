@@ -155,11 +155,12 @@ async fn discover_asset_ids_of_type(
     Ok(assets)
 }
 
-/// Gets all the assets that are not yet fetched
+/// Gets all the assets for a set of types
 async fn discover_all_asset_ids(
     progress: Arc<Progress>,
     client: Arc<Client>,
     state: &mut State,
+    asset_types: Vec<AssetType>,
 ) -> Result<()> {
     // If ids already fetched, no work to be done
     if !state.ids.is_empty() {
@@ -167,16 +168,13 @@ async fn discover_all_asset_ids(
     }
 
     // Have to fetch each type separately
-    let to_fetch: Vec<AssetType> = AssetType::iter()
-        .filter(|asset_type| asset_type != &AssetType::Other(String::new()))
-        .collect();
-    debug!("Discovering asset ids for {} types", to_fetch.len());
+    debug!("Discovering asset ids for {} types", asset_types.len());
 
     // Ideally we've use concurrency here, but the endpoint is 1/s ratelimit so we adding concurrency just creates a thundering herd problem
     let spinner = progress.add_spinner(true);
     spinner.enable_steady_tick(BAR_TICK_RATE);
     let mut all_ids = Vec::new();
-    for asset_type in to_fetch {
+    for asset_type in asset_types {
         let ids = discover_asset_ids_of_type(&client, &spinner, &asset_type).await?;
         if ids.len() > 0 {
             progress.print(format!(
@@ -822,7 +820,7 @@ pub async fn download(
         ));
     } else {
         match state.source {
-            Source::User(user_id) => {
+            Source::User { user_id, .. } => {
                 assets_display = format!("user {user_id}");
             }
             _ => {}
@@ -833,10 +831,24 @@ pub async fn download(
         ));
     }
 
-    match state.source {
-        Source::User(_) => {
+    match &state.source {
+        Source::User {
+            asset_types: filter_asset_types,
+            ..
+        } => {
             // User requires an additional stage: fetch all asset ids for user
-            discover_all_asset_ids(progress.clone(), client.clone(), &mut state).await?;
+            // We include asset types that are not Other, and within filter_asset_types if defined and everything otherwise
+            let asset_types: Vec<AssetType> = AssetType::iter()
+                .filter(|asset_type| {
+                    asset_type != &AssetType::Other(String::new())
+                        && (filter_asset_types
+                            .as_ref()
+                            .is_some_and(|asset_types| asset_types.contains(asset_type))
+                            || filter_asset_types.is_none())
+                })
+                .collect();
+            discover_all_asset_ids(progress.clone(), client.clone(), &mut state, asset_types)
+                .await?;
         }
         Source::Ids => {}
     }
