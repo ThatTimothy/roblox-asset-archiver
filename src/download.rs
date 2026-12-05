@@ -11,22 +11,25 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use indicatif::{ProgressBar, ProgressFinish};
 use log::{debug, trace, warn};
+use rbx_types::Variant;
+use reqwest::Url;
 use strum::IntoEnumIterator;
 use tokio::{
     fs::{self, File},
     io::{AsyncReadExt, AsyncWriteExt, BufWriter},
-    task::JoinSet,
+    task::{JoinSet, spawn_blocking},
 };
 
 use crate::{
     api::{AssetType, Client},
     cli::DownloadOptions,
     progress::{Progress, message},
-    state::{Downloaded, Source, State, StateAsset, Version},
+    state::{Downloaded, Reference, Source, State, StateAsset, Version},
 };
 
 pub const BAR_TICK_RATE: Duration = Duration::from_millis(50);
 const TEMP_FILE_EXTENSION: &str = "temp";
+const SUPPORTED_REFERENCE_EXTENSIONS: [&'static str; 4] = ["rbxl", "rbxlx", "rbxm", "rbxmx"];
 
 /// Util to run `tasks` on `concurrent` workers that call `worker` with `progress, client, bar, task`.
 /// Handles creating & updating `overall` progress.
@@ -258,6 +261,7 @@ async fn get_asset(client: &Client, spinner: &ProgressBar, id: u64) -> Result<St
         universe,
         versions: None,
         downloaded: None,
+        references: None,
     };
 
     Ok(state_asset)
@@ -790,6 +794,182 @@ async fn download_all_assets(
     Ok(())
 }
 
+/// Parses Roblox uris, which can be any of:
+/// - rbxassetid://123 or rbxassetid://123&version=3
+/// - rbxasset://textures/SpawnLocation.png
+/// - https://www.roblox.com//asset/?id=123 or https://www.roblox.com//asset/?id=123&version=3
+/// - https://assetdelivery.roblox.com/v1/asset/?id=123 or https://assetdelivery.roblox.com/v1/asset/?id=123&version=3
+fn uri_to_reference(uri: &str) -> Option<Reference> {
+    if let Some(rest) = uri.strip_prefix("rbxassetid://") {
+        let (id, rest) = rest.split_once("&").unwrap_or((rest, ""));
+        Some(Reference {
+            id: id.parse().unwrap(),
+            version: rest
+                .strip_prefix("version=")
+                .map(|version| version.parse().unwrap()),
+        })
+    } else if uri.starts_with("rbxasset://") {
+        // Ignore Roblox provided assets - see if we can fetch the resolution of these easily at some point
+        None
+    } else {
+        let parsed = Url::parse(uri).unwrap();
+        let mut pairs = parsed.query_pairs();
+        let id = pairs.find_map(|(key, value)| (key == "id").then(|| value));
+        let version = pairs.find_map(|(key, value)| (key == "version").then(|| value));
+
+        if let Some(id) = id {
+            Some(Reference {
+                id: id.parse().unwrap(),
+                version: version.as_ref().map(|version| version.parse().unwrap()),
+            })
+        } else {
+            warn!("Unknown uri: {uri}");
+            None
+        }
+    }
+}
+
+async fn extract_asset_references(
+    spinner: &ProgressBar,
+    file_path: PathBuf,
+) -> Result<Vec<Reference>> {
+    // Ensure file is supported extension
+    assert!(file_path.extension().is_some_and(|extension| {
+        SUPPORTED_REFERENCE_EXTENSIONS
+            .iter()
+            .any(|supported| supported == &extension)
+    }));
+    spinner.set_style(Progress::spinner_style(false));
+
+    let spinner = spinner.clone();
+    spawn_blocking(move || {
+        let mut results = Vec::new();
+        // We read each instance and it's properties for references
+        // Asset id references are within Context properties
+        // note: using std::io here since needed for rojo
+        message!(spinner, "Deserializing `{}`", file_path.display());
+        let file = std::fs::File::open(&file_path)?;
+        let reader = std::io::BufReader::new(file);
+        let dom = match file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+        {
+            "rbxl" | "rbxm" => rbx_binary::from_reader(reader)
+                .with_context(|| format!("Failed to deserialize `{}`", file_path.display()))?,
+            "rbxlx" | "rbxmx" => rbx_xml::from_reader_default(reader)
+                .with_context(|| format!("Failed to deserialize `{}`", file_path.display()))?,
+            e => panic!("Cannot extract references from {e}"),
+        };
+
+        message!(
+            spinner,
+            "Extracting references from `{}`",
+            file_path.display()
+        );
+        for descendant in dom.descendants() {
+            for (_, value) in &descendant.properties {
+                match value {
+                    Variant::Content(content) => {
+                        if let Some(uri) = content.as_uri()
+                            && let Some(reference) = uri_to_reference(uri)
+                        {
+                            results.push(reference)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(results)
+    })
+    .await?
+}
+
+async fn extract_all_asset_references(
+    progress: Arc<Progress>,
+    client: Arc<Client>,
+    state: &mut State,
+    options: &DownloadOptions,
+) -> Result<()> {
+    // Fetch each downloaded asset's versions' references that we do not yet have
+    let to_extract: Vec<(u64, u64, PathBuf)> = state
+        .assets
+        .iter()
+        .filter(|(_, state_asset)| state_asset.references.is_none())
+        .flat_map(|(id, state_asset)| {
+            let downloaded = &state_asset.downloaded.as_ref().unwrap();
+
+            downloaded
+                .filenames
+                .iter()
+                .map(|(version, filename)| {
+                    (
+                        *id,
+                        *version,
+                        state.output.join(&downloaded.path).join(filename),
+                    )
+                })
+                .filter(|(_, _, file_path)| {
+                    file_path.extension().is_some_and(|extension| {
+                        SUPPORTED_REFERENCE_EXTENSIONS
+                            .iter()
+                            .any(|supported| supported == &extension)
+                    })
+                })
+        })
+        .collect();
+    trace!("References to extract: {to_extract:?}");
+
+    // If nothing to extract, no work to be done
+    if to_extract.len() == 0 {
+        return Ok(());
+    }
+
+    // Extract references concurrently
+    debug!("Extracting references for {} versions", to_extract.len());
+    let references = run_concurrent_with_progress(
+        progress.clone(),
+        client,
+        options.concurrent,
+        "Extracting references",
+        0,
+        to_extract,
+        move |progress, _, spinner, (id, version, file_path)| async move {
+            let references = extract_asset_references(&spinner, file_path.clone()).await?;
+            progress.print(format!(
+                "Got references for {} version {}: {} references in `{}`",
+                id,
+                version,
+                references.len(),
+                file_path.display(),
+            ));
+            Ok((id, version, references))
+        },
+    )
+    .await?;
+
+    progress.print_primary(format!(
+        "Extracted all references for {} assets and {} versions",
+        state.assets.len(),
+        references.len()
+    ));
+
+    // Save references
+    for (id, version, references) in references {
+        state
+            .assets
+            .get_mut(&id)
+            .unwrap()
+            .references
+            .get_or_insert_default()
+            .insert(version, references);
+    }
+    state.save().context("Failed to save state")?;
+
+    Ok(())
+}
+
 pub async fn download(
     progress: Arc<Progress>,
     client: Client,
@@ -797,10 +977,6 @@ pub async fn download(
     options: DownloadOptions,
 ) -> Result<()> {
     let State { references, .. } = state;
-
-    if references {
-        todo!()
-    }
 
     let client = Arc::new(client);
 
@@ -878,7 +1054,12 @@ pub async fn download(
 
     get_all_assets(progress.clone(), client.clone(), &mut state, &options).await?;
     get_all_versions(progress.clone(), client.clone(), &mut state, &options).await?;
-    download_all_assets(progress, client, &mut state, &options).await?;
+    download_all_assets(progress.clone(), client.clone(), &mut state, &options).await?;
+
+    // If references is enabled, all rbxl/rbxm assets need to be scanned for asset ids (rbxassetid://1234&version=3)
+    if references {
+        extract_all_asset_references(progress, client, &mut state, &options).await?;
+    }
 
     Ok(())
 }

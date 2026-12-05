@@ -41,12 +41,20 @@ pub struct Downloaded {
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct Reference {
+    pub id: u64,
+    pub version: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct StateAsset {
     pub asset: Asset,
     pub place: Option<Place>,
     pub universe: Option<Universe>,
     pub versions: Option<BTreeMap<u64, Version>>,
     pub downloaded: Option<Downloaded>,
+    pub references: Option<BTreeMap<u64, Vec<Reference>>>,
 }
 
 impl Display for StateAsset {
