@@ -122,6 +122,7 @@ async fn discover_asset_ids_of_type(
     client: &Client,
     spinner: &ProgressBar,
     asset_type: &AssetType,
+    group_id: Option<u64>,
 ) -> Result<Vec<u64>> {
     // Discover assets
     // Place versions have a special endpoint that includes publish notes
@@ -131,7 +132,7 @@ async fn discover_asset_ids_of_type(
     let mut next_page_cursor = None;
     loop {
         let page = client
-            .get_assets_page(asset_type, None, next_page_cursor)
+            .get_assets_page(asset_type, group_id, next_page_cursor)
             .await
             .context("Failed to get asset ids page")?;
         trace!(
@@ -161,6 +162,7 @@ async fn discover_all_asset_ids(
     client: Arc<Client>,
     state: &mut State,
     asset_types: Vec<AssetType>,
+    group_id: Option<u64>,
 ) -> Result<()> {
     // If ids already fetched, no work to be done
     if !state.ids.is_empty() {
@@ -175,7 +177,7 @@ async fn discover_all_asset_ids(
     spinner.enable_steady_tick(BAR_TICK_RATE);
     let mut all_ids = Vec::new();
     for asset_type in asset_types {
-        let ids = discover_asset_ids_of_type(&client, &spinner, &asset_type).await?;
+        let ids = discover_asset_ids_of_type(&client, &spinner, &asset_type, group_id).await?;
         if ids.len() > 0 {
             progress.print(format!(
                 "Discovered {} asset ids for {}",
@@ -823,6 +825,9 @@ pub async fn download(
             Source::User { user_id, .. } => {
                 assets_display = format!("user {user_id}");
             }
+            Source::Group { group_id, .. } => {
+                assets_display = format!("group {group_id}");
+            }
             _ => {}
         }
         progress.print_primary(format!(
@@ -835,20 +840,38 @@ pub async fn download(
         Source::User {
             asset_types: filter_asset_types,
             ..
+        }
+        | Source::Group {
+            asset_types: filter_asset_types,
+            ..
         } => {
-            // User requires an additional stage: fetch all asset ids for user
-            // We include asset types that are not Other, and within filter_asset_types if defined and everything otherwise
+            // User/group requires an additional stage: fetch all asset ids for user/group
+            let group_id = if let Source::Group { group_id, .. } = &state.source {
+                Some(*group_id)
+            } else {
+                None
+            };
+            // We include asset types that are not Other, and within filter_asset_types if defined and everything otherwise, and place is not supported for groups
             let asset_types: Vec<AssetType> = AssetType::iter()
+                .filter(|asset_type| asset_type != &AssetType::Other(String::new()))
                 .filter(|asset_type| {
-                    asset_type != &AssetType::Other(String::new())
-                        && (filter_asset_types
-                            .as_ref()
-                            .is_some_and(|asset_types| asset_types.contains(asset_type))
-                            || filter_asset_types.is_none())
+                    filter_asset_types
+                        .as_ref()
+                        .is_some_and(|asset_types| asset_types.contains(asset_type))
+                        || filter_asset_types.is_none()
+                })
+                .filter(|asset_type| {
+                    group_id.is_some_and(|_| asset_type != &AssetType::Place) || group_id.is_none()
                 })
                 .collect();
-            discover_all_asset_ids(progress.clone(), client.clone(), &mut state, asset_types)
-                .await?;
+            discover_all_asset_ids(
+                progress.clone(),
+                client.clone(),
+                &mut state,
+                asset_types,
+                group_id,
+            )
+            .await?;
         }
         Source::Ids => {}
     }

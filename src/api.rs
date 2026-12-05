@@ -146,6 +146,24 @@ pub struct IntrospectResponse {
     pub expired: bool,
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    /// Full path containing group_id: `groups/{group_id}`
+    pub path: String,
+    pub create_time: String,
+    pub update_time: String,
+    pub id: String,
+    pub display_name: String,
+    pub description: String,
+    /// Full path containing user_id: `users/{user_id}`
+    pub owner: Option<String>,
+    pub member_count: u64,
+    pub public_entry_allowed: bool,
+    pub locked: bool,
+    pub verified: bool,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UniverseContainingPlaceResponse {
@@ -726,6 +744,15 @@ impl Client {
         .await
     }
 
+    /// Gets a group
+    ///
+    ///
+    /// Docs:
+    pub(crate) async fn group(&self, group_id: u64) -> Result<Group> {
+        self.get("group", format!("{API_BASE}/cloud/v2/groups/{group_id}"))
+            .await
+    }
+
     /// Gets the universe id for a place id
     ///
     /// Requires no authentication
@@ -862,7 +889,7 @@ impl Client {
             query.append_pair("AssetType", &asset_type.to_string());
             query.append_pair("limit", "100");
             if let Some(group_id) = group_id {
-                query.append_pair("groupId", &group_id.to_string());
+                query.append_pair("GroupId", &group_id.to_string());
             }
             if let Some(cursor) = cursor {
                 query.append_pair("cursor", &cursor);

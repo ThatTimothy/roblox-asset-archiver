@@ -19,6 +19,10 @@ pub enum Source {
         user_id: u64,
         asset_types: Option<Vec<AssetType>>,
     },
+    Group {
+        group_id: u64,
+        asset_types: Option<Vec<AssetType>>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]

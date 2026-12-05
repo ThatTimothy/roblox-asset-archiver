@@ -111,6 +111,37 @@ enum DownloadCommand {
         options: DownloadOptions,
     },
 
+    /// Downloads versions of all assets under the specified group
+    ///
+    /// Supports: Place, Model, Plugin, Audio, Decal, Image, Video, Mesh, MeshPart, Animation, all clothing items, all animation avatar items
+    Group {
+        /// The id of the group
+        #[arg(name = "id", required = true)]
+        group_id: u64,
+
+        /// The directory to output downloads
+        #[arg(short, long, default_value = "output")]
+        output: PathBuf,
+
+        /// The specific type(s) to download (if not passed, downloads all types)
+        #[arg(
+            short = 't',
+            long = "type",
+            alias = "types",
+            value_delimiter = ',',
+            value_parser = asset_type_value_parser(),
+            ignore_case = true
+        )]
+        asset_types: Option<Vec<AssetType>>,
+
+        /// Also download asset's references (Images, Meshes, MeshParts, Audios, Videos, Animations within it)
+        #[arg(short, long)]
+        references: bool,
+
+        #[command(flatten)]
+        options: DownloadOptions,
+    },
+
     /// Resumes a download of any type
     Resume {
         /// The directory passed on previous download (if not passed, scans in current directory)
@@ -335,6 +366,41 @@ pub(crate) async fn run() -> Result<(), Error> {
                     }
 
                     check_empty_output(&output)?;
+
+                    download(
+                        progress,
+                        client,
+                        State::new(source, Vec::new(), references, output),
+                        options,
+                    )
+                    .await
+                }
+                DownloadCommand::Group {
+                    output,
+                    group_id,
+                    asset_types,
+                    references,
+                    options,
+                } => {
+                    let source = Source::Group {
+                        group_id,
+                        asset_types,
+                    };
+                    let existing_state = State::load(&output)?;
+                    if let Some(existing_state) = existing_state {
+                        // Resume if existing state matches the command run, otherwise it conflicts
+                        if existing_state.source == source
+                            && existing_state.references == references
+                        {
+                            return download(progress, client, existing_state, options).await;
+                        }
+                        existing_conflicting_state_error(&output)?;
+                    }
+
+                    check_empty_output(&output)?;
+
+                    // For a new group, verify group exists
+                    client.group(group_id).await.context("Invalid group")?;
 
                     download(
                         progress,
