@@ -729,6 +729,7 @@ async fn download_all_assets(
             {
                 continue;
             }
+            num_selected += 1;
 
             let file_prefix = format!("v{version:0version_padding$}");
 
@@ -748,8 +749,6 @@ async fn download_all_assets(
                     .insert(version as u64, existing.get(&file_prefix).unwrap().clone());
             }
         }
-
-        num_selected += max - min + 1;
     }
     trace!("To download: {:?}", to_download);
 
