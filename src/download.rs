@@ -294,11 +294,17 @@ async fn get_all_assets(
     }
 
     // Fetch missing assets concurrently
-    let num_existing = state.ids.len() - to_fetch.len();
+    let num_total = state.ids.len()
+        + state
+            .ids_referenced
+            .as_ref()
+            .map(|ids_referenced| ids_referenced.len())
+            .unwrap_or(0);
+    let num_existing = num_total - to_fetch.len();
     debug!(
         "Fetching {} assets ({num_existing}/{} existing)",
         to_fetch.len(),
-        state.ids.len()
+        num_total
     );
     let assets = run_concurrent_with_progress(
         progress.clone(),
@@ -315,7 +321,7 @@ async fn get_all_assets(
     )
     .await?;
 
-    progress.print_primary(format!("Fetched all {} assets", state.ids.len()));
+    progress.print_primary(format!("Fetched all {} assets", state.assets.len()));
 
     // Save assets
     for (id, asset) in assets {
