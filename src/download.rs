@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -832,7 +832,7 @@ fn uri_to_reference(uri: &str) -> Option<Reference> {
 async fn extract_asset_references(
     spinner: &ProgressBar,
     file_path: PathBuf,
-) -> Result<Vec<Reference>> {
+) -> Result<HashSet<Reference>> {
     // Ensure file is supported extension
     assert!(file_path.extension().is_some_and(|extension| {
         SUPPORTED_REFERENCE_EXTENSIONS
@@ -843,7 +843,7 @@ async fn extract_asset_references(
 
     let spinner = spinner.clone();
     spawn_blocking(move || {
-        let mut results = Vec::new();
+        let mut results = HashSet::new();
         // We read each instance and it's properties for references
         // Asset id references are within Context properties
         // note: using std::io here since needed for rojo
@@ -874,7 +874,7 @@ async fn extract_asset_references(
                         if let Some(uri) = content.as_uri()
                             && let Some(reference) = uri_to_reference(uri)
                         {
-                            results.push(reference)
+                            results.insert(reference);
                         }
                     }
                     _ => {}

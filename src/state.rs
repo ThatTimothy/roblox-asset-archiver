@@ -39,7 +39,7 @@ pub struct Downloaded {
     pub filenames: BTreeMap<u64, String>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Hash, Eq, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Reference {
     pub id: u64,
@@ -54,7 +54,7 @@ pub struct StateAsset {
     pub universe: Option<Universe>,
     pub versions: Option<BTreeMap<u64, Version>>,
     pub downloaded: Option<Downloaded>,
-    pub references: Option<BTreeMap<u64, Vec<Reference>>>,
+    pub references: Option<BTreeMap<u64, HashSet<Reference>>>,
 }
 
 impl Display for StateAsset {
