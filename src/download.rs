@@ -755,10 +755,6 @@ async fn download_all_assets(
     // Check if already done
     let num_to_download = to_download.len();
     if num_to_download == 0 {
-        progress.print_primary(format!(
-            "All versions already downloaded to `{}`",
-            state.output.display()
-        ));
         return Ok(());
     }
 
@@ -798,7 +794,7 @@ async fn download_all_assets(
     .await?;
 
     progress.print_primary(format!(
-        "Downloaded all {num_selected} versions of {} assets to `{}`",
+        "Downloaded {num_selected} versions of {} assets to `{}`",
         state.assets.len(),
         state.output.display()
     ));
@@ -1139,6 +1135,20 @@ pub async fn download(
             download_all_assets(progress.clone(), client.clone(), &mut state, &options).await?;
         }
     }
+
+    progress.print_primary(format!(
+        "All {} versions of {} assets can be found in `{}`",
+        state
+            .assets
+            .values()
+            .map(|state_asset| state_asset
+                .downloaded
+                .as_ref()
+                .map_or_default(|downloaded| downloaded.filenames.len()))
+            .sum::<usize>(),
+        state.assets.len(),
+        state.output.display(),
+    ));
 
     Ok(())
 }
