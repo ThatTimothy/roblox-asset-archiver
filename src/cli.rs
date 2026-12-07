@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
@@ -322,6 +323,7 @@ pub(crate) async fn run() -> Result<(), Error> {
                     references,
                     options,
                 } => {
+                    let ids = BTreeSet::from_iter(ids);
                     let existing_state = State::load(&output)?;
                     if let Some(existing_state) = existing_state {
                         // Resume if existing state matches the command run, otherwise it conflicts
@@ -370,7 +372,7 @@ pub(crate) async fn run() -> Result<(), Error> {
                     download(
                         progress,
                         client,
-                        State::new(source, Vec::new(), references, output),
+                        State::new(source, BTreeSet::new(), references, output),
                         options,
                     )
                     .await
@@ -405,7 +407,7 @@ pub(crate) async fn run() -> Result<(), Error> {
                     download(
                         progress,
                         client,
-                        State::new(source, Vec::new(), references, output),
+                        State::new(source, BTreeSet::new(), references, output),
                         options,
                     )
                     .await

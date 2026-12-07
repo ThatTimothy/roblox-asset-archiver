@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -178,7 +178,7 @@ async fn discover_all_asset_ids(
     // Ideally we've use concurrency here, but the endpoint is 1/s ratelimit so we adding concurrency just creates a thundering herd problem
     let spinner = progress.add_spinner(true);
     spinner.enable_steady_tick(BAR_TICK_RATE);
-    let mut all_ids = Vec::new();
+    let mut all_ids = BTreeSet::new();
     for asset_type in asset_types {
         let ids = discover_asset_ids_of_type(&client, &spinner, &asset_type, group_id).await?;
         if ids.len() > 0 {

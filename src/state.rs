@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Display,
     fs::{self, File},
     io::{BufReader, BufWriter, Write},
@@ -86,7 +86,7 @@ impl Display for StateAsset {
 pub struct State {
     schema_version: String,
     pub source: Source,
-    pub ids: Vec<u64>,
+    pub ids: BTreeSet<u64>,
     pub references: bool,
     pub assets: HashMap<u64, StateAsset>,
     pub ids_referenced: Option<HashSet<u64>>,
@@ -102,7 +102,7 @@ impl State {
     pub const STATE_FILENAME: &str = concat!(env!("CARGO_PKG_NAME"), ".json");
     pub const STATE_SCHEMA_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), ":", "1");
 
-    pub fn new(source: Source, ids: Vec<u64>, references: bool, output: PathBuf) -> Self {
+    pub fn new(source: Source, ids: BTreeSet<u64>, references: bool, output: PathBuf) -> Self {
         Self {
             schema_version: Self::STATE_SCHEMA_VERSION.to_owned(),
             source,
