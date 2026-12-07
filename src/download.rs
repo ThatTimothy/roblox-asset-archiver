@@ -841,19 +841,26 @@ fn uri_to_reference(uri: &str) -> Option<Reference> {
         // Ignore Roblox provided assets - see if we can fetch the resolution of these easily at some point
         None
     } else {
-        let parsed = Url::parse(uri).unwrap();
-        let mut pairs = parsed.query_pairs();
-        let id = pairs.find_map(|(key, value)| (key == "id").then(|| value));
-        let version = pairs.find_map(|(key, value)| (key == "version").then(|| value));
+        match Url::parse(uri) {
+            Ok(parsed) => {
+                let mut pairs = parsed.query_pairs();
+                let id = pairs.find_map(|(key, value)| (key == "id").then(|| value));
+                let version = pairs.find_map(|(key, value)| (key == "version").then(|| value));
 
-        if let Some(id) = id {
-            Some(Reference {
-                id: id.parse().unwrap(),
-                version: version.as_ref().map(|version| version.parse().unwrap()),
-            })
-        } else {
-            warn!("Unknown uri: {uri}");
-            None
+                if let Some(id) = id {
+                    Some(Reference {
+                        id: id.parse().unwrap(),
+                        version: version.as_ref().map(|version| version.parse().unwrap()),
+                    })
+                } else {
+                    warn!("Unknown uri: {uri}");
+                    None
+                }
+            }
+            Err(_) => {
+                // This occurs when a hash or other invalid blob, so we can ignore it
+                None
+            }
         }
     }
 }
