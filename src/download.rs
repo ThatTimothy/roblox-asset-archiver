@@ -979,7 +979,12 @@ async fn extract_all_asset_references(
     }
 
     // Extract references concurrently
-    debug!("Extracting references for {} versions", to_extract.len());
+    let num_to_extract = to_extract.len();
+    debug!(
+        "Extracting references for {} versions and {} assets",
+        num_to_extract,
+        state.assets.len()
+    );
     let references = run_concurrent_with_progress(
         progress.clone(),
         client,
@@ -1001,13 +1006,7 @@ async fn extract_all_asset_references(
     )
     .await?;
 
-    progress.print_primary(format!(
-        "Extracted all references for {} assets and {} versions",
-        state.assets.len(),
-        references.len()
-    ));
-
-    // Save references
+    // Update references
     for (id, version, references) in references {
         state
             .assets
@@ -1017,19 +1016,28 @@ async fn extract_all_asset_references(
             .get_or_insert_default()
             .insert(version, references);
     }
-    // Save distinct referenced ids for use later (distinct because collecting into HashSet)
-    state.ids_referenced = Some(
-        state
-            .assets
-            .values()
-            .filter_map(|state_asset| state_asset.references.as_ref())
-            .flat_map(|references| {
-                references.values().flat_map(|version_references| {
-                    version_references.iter().map(|reference| reference.id)
-                })
+
+    // Compute distinct referenced ids for use later (distinct because collecting into HashSet)
+    let ids_referenced: HashSet<u64> = state
+        .assets
+        .values()
+        .filter_map(|state_asset| state_asset.references.as_ref())
+        .flat_map(|references| {
+            references.values().flat_map(|version_references| {
+                version_references.iter().map(|reference| reference.id)
             })
-            .collect(),
-    );
+        })
+        .collect();
+
+    progress.print_primary(format!(
+        "Extracted {} references from {} versions and {} assets",
+        ids_referenced.len(),
+        num_to_extract,
+        state.assets.len()
+    ));
+    state.ids_referenced = Some(ids_referenced);
+
+    // Save references
     state.save().context("Failed to save state")?;
 
     Ok(())
