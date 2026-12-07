@@ -277,6 +277,12 @@ async fn get_all_assets(
     let to_fetch = state
         .ids
         .iter()
+        .chain(
+            state
+                .ids_referenced
+                .as_ref()
+                .map_or_default(|ids_referenced| ids_referenced.iter()),
+        )
         .filter(|id| !state.assets.contains_key(id))
         .copied()
         .collect::<Vec<_>>();
@@ -674,6 +680,7 @@ async fn download_all_assets(
             continue;
         }
 
+        // Determine path and check which versions already exist
         let downloaded_path =
             PathBuf::from(format!("{}", state_asset.asset.asset_type)).join(format!("{id}"));
         let output_path = state.output.join(&downloaded_path);
@@ -691,14 +698,19 @@ async fn download_all_assets(
 
         let version_padding = num_versions.to_string().len();
 
+        // Set min and max version based on first/last options
         let mut min = 1usize;
         let mut max = num_versions;
-        if let Some(first) = options.first {
-            max = first.get().min(num_versions);
-        } else if let Some(last) = options.last {
-            min = num_versions - (last.get().min(num_versions)) + 1;
+        // Only use first/last if a specified id (references must have all versions downloaded)
+        if state.ids.contains(id) {
+            if let Some(first) = options.first {
+                max = first.get().min(num_versions);
+            } else if let Some(last) = options.last {
+                min = num_versions - (last.get().min(num_versions)) + 1;
+            }
         }
 
+        // Check if each version we want needs to be downloaded
         for version in min..=max {
             let file_prefix = format!("v{version:0version_padding$}");
 
@@ -1073,6 +1085,15 @@ pub async fn download(
     if references {
         extract_all_asset_references(progress.clone(), client.clone(), &mut state, &options)
             .await?;
+        let num_references = state.ids_referenced.as_ref().unwrap().len();
+        if num_references > 0 {
+            progress.print_primary(format!(
+                "Found {num_references} references, resuming download",
+            ));
+            get_all_assets(progress.clone(), client.clone(), &mut state, &options).await?;
+            get_all_versions(progress.clone(), client.clone(), &mut state, &options).await?;
+            download_all_assets(progress.clone(), client.clone(), &mut state, &options).await?;
+        }
     }
 
     Ok(())
