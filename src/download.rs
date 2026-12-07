@@ -66,7 +66,7 @@ where
     );
 
     let overall = progress
-        .add_bar(tasks.len() as u64, true, false)
+        .add_bar((tasks.len() + overall_extra) as u64, true, false)
         .with_message(overall_message.to_owned())
         .with_position(overall_extra as u64)
         .with_finish(ProgressFinish::AndLeave);
