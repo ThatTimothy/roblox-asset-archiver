@@ -965,6 +965,19 @@ async fn extract_all_asset_references(
             .get_or_insert_default()
             .insert(version, references);
     }
+    // Save distinct referenced ids for use later (distinct because collecting into HashSet)
+    state.ids_referenced = Some(
+        state
+            .assets
+            .values()
+            .filter_map(|state_asset| state_asset.references.as_ref())
+            .flat_map(|references| {
+                references.values().flat_map(|version_references| {
+                    version_references.iter().map(|reference| reference.id)
+                })
+            })
+            .collect(),
+    );
     state.save().context("Failed to save state")?;
 
     Ok(())
@@ -1058,7 +1071,8 @@ pub async fn download(
 
     // If references is enabled, all rbxl/rbxm assets need to be scanned for asset ids (rbxassetid://1234&version=3)
     if references {
-        extract_all_asset_references(progress, client, &mut state, &options).await?;
+        extract_all_asset_references(progress.clone(), client.clone(), &mut state, &options)
+            .await?;
     }
 
     Ok(())

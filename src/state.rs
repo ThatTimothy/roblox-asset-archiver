@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     fs::{self, File},
     io::{BufReader, BufWriter, Write},
@@ -89,6 +89,7 @@ pub struct State {
     pub ids: Vec<u64>,
     pub references: bool,
     pub assets: HashMap<u64, StateAsset>,
+    pub ids_referenced: Option<HashSet<u64>>,
 
     #[serde(skip)]
     pub output: PathBuf,
@@ -108,6 +109,7 @@ impl State {
             ids,
             references,
             assets: HashMap::new(),
+            ids_referenced: None,
             output,
             fresh: true,
         }
