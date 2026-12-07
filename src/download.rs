@@ -948,11 +948,11 @@ async fn extract_all_asset_references(
     state: &mut State,
     options: &DownloadOptions,
 ) -> Result<()> {
-    // Fetch each downloaded asset's versions' references that we do not yet have
+    // Fetch each downloaded asset's versions' references that we do not yet have (and that is a source asset from ids, not reference)
     let to_extract: Vec<(u64, u64, PathBuf)> = state
         .assets
         .iter()
-        .filter(|(_, state_asset)| state_asset.references.is_none())
+        .filter(|(id, state_asset)| state_asset.references.is_none() && state.ids.contains(id))
         .flat_map(|(id, state_asset)| {
             let downloaded = &state_asset.downloaded.as_ref().unwrap();
 
