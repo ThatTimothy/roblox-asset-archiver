@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 use indicatif::{ProgressBar, ProgressFinish};
 use log::{debug, trace, warn};
 use rbx_types::Variant;
+use regex::Regex;
 use reqwest::Url;
 use strum::IntoEnumIterator;
 use tokio::{
@@ -28,8 +29,10 @@ use crate::{
 };
 
 pub const BAR_TICK_RATE: Duration = Duration::from_millis(50);
-const TEMP_FILE_EXTENSION: &str = "temp";
+const TEMP_FILE_EXTENSION: &'static str = "temp";
 const SUPPORTED_REFERENCE_EXTENSIONS: [&'static str; 4] = ["rbxl", "rbxlx", "rbxm", "rbxmx"];
+const REFERENCE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"rbxassetid:\/\/(\d+)(?:&version=(\d+))?").unwrap());
 
 /// Util to run `tasks` on `concurrent` workers that call `worker` with `progress, client, bar, task`.
 /// Handles creating & updating `overall` progress.
@@ -856,6 +859,20 @@ fn uri_to_reference(uri: &str) -> Option<Reference> {
     }
 }
 
+/// Scans a script for references
+fn scan_script_for_references(source: &str) -> Vec<Reference> {
+    let mut results = Vec::new();
+    for captures in REFERENCE_REGEX.captures_iter(source) {
+        let id = captures.get(1).unwrap().as_str().parse().unwrap();
+        let version = captures
+            .get(2)
+            .map(|version| version.as_str().parse().unwrap());
+        results.push(Reference { id, version })
+    }
+
+    results
+}
+
 async fn extract_asset_references(
     spinner: &ProgressBar,
     file_path: PathBuf,
@@ -895,7 +912,7 @@ async fn extract_asset_references(
             file_path.display()
         );
         for descendant in dom.descendants() {
-            for (_, value) in &descendant.properties {
+            for (name, value) in &descendant.properties {
                 match value {
                     Variant::Content(content) => {
                         if let Some(uri) = content.as_uri()
@@ -903,6 +920,12 @@ async fn extract_asset_references(
                         {
                             results.insert(reference);
                         }
+                    }
+                    Variant::String(source)
+                        if name == "Source"
+                            && descendant.class.as_str().to_lowercase().ends_with("script") =>
+                    {
+                        results.extend(scan_script_for_references(source))
                     }
                     _ => {}
                 }
