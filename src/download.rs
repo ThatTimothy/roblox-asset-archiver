@@ -718,6 +718,15 @@ async fn download_all_assets(
 
         // Check if each version we want needs to be downloaded
         for version in min..=max {
+            // Ensure this version exists (some assets have missing versions, see bug report: https://devforum.roblox.com/t/asset-with-missingduplicate-versions/5021526)
+            if state_asset
+                .versions
+                .as_ref()
+                .is_some_and(|versions| !versions.contains_key(&(version as u64)))
+            {
+                continue;
+            }
+
             let file_prefix = format!("v{version:0version_padding$}");
 
             // If it doesn't exist, we need to download it
